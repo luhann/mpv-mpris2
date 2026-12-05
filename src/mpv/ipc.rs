@@ -84,7 +84,7 @@ impl MpvIpcWorker {
             })
         }
 
-        let (reader, mut writer) = io::split(self.stream);
+        let (reader, mut writer) = self.stream.into_split();
         let mut worker_events = {
             let lines = BufReader::new(reader).split(b'\n');
             let responses = stream::unfold(Some(lines), batch_ready_responses);
@@ -181,6 +181,5 @@ impl MpvIpcWorker {
 async fn send_request(w: &mut (impl AsyncWrite + Unpin), request: &Request) -> io::Result<()> {
     let mut msg = serde_json::to_vec(request)?;
     msg.push(b'\n');
-    w.write_all(&msg).await?;
-    w.flush().await
+    w.write_all(&msg).await
 }
