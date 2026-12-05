@@ -192,12 +192,9 @@ pub(crate) enum Event {
         playlist_entry_id: i64,
     },
     EndFile,
-    FileLoaded,
     Seek,
     PlaybackRestart,
     Shutdown,
-    VideoReconfig,
-    AudioReconfig,
     PropertyChange(Property),
     #[serde(skip_deserializing)]
     Seeked {
