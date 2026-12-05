@@ -149,10 +149,14 @@ impl MpvIpcWorker {
                             }
                         }
                     }
+                    let shutdown = events.iter().any(|e| matches!(e, Event::Shutdown));
                     if !events.is_empty()
                         && let Err(e) = self.events.send(events).await
                     {
                         tracing::error!(error = %e, "Failed to send MPV events");
+                    }
+                    if shutdown {
+                        break;
                     }
                 }
                 WorkerEvent::Command((command, sender)) => {
