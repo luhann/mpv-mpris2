@@ -1,4 +1,5 @@
 use self::ipc::{MpvIpcWorker, ReplySender};
+use futures_channel::oneshot;
 use serde::{
     Serialize,
     de::{DeserializeOwned, IgnoredAny},
@@ -15,17 +16,18 @@ pub(crate) use protocol::*;
 
 #[derive(Clone)]
 pub(crate) struct Mpv {
-    requests_tx: kanal::AsyncSender<(Command, ReplySender)>,
+    requests_tx: async_channel::Sender<(Command, ReplySender)>,
 }
 
 impl Mpv {
     /// Starts talking to mpv over `stream`. Also returns mpv's events, in
     /// batches of those that arrived together.
-    pub(crate) fn new(stream: UnixStream) -> (Self, kanal::AsyncReceiver<Vec<Event>>) {
-        let (requests_tx, requests_rx) = kanal::bounded_async(0);
+    pub(crate) fn new(stream: UnixStream) -> (Self, async_channel::Receiver<Vec<Event>>) {
+        // Callers await each command's reply, which bounds in-flight requests.
+        let (requests_tx, requests_rx) = async_channel::unbounded();
         // Unbounded, so events are kept until the receiver is first read, and
         // the worker never waits on it.
-        let (events_tx, events_rx) = kanal::unbounded_async();
+        let (events_tx, events_rx) = async_channel::unbounded();
         zruntime::spawn_local(MpvIpcWorker::new(stream, requests_rx, events_tx).run()).detach();
         (Self { requests_tx }, events_rx)
     }
@@ -34,9 +36,15 @@ impl Mpv {
     where
         T: DeserializeOwned,
     {
-        let (request, response) = oneshot::async_channel();
-        self.requests_tx.send((command.into(), request)).await?;
-        let value = response.await?.map_err(Error::Mpv)?;
+        let (request, response) = oneshot::channel();
+        self.requests_tx
+            .send((command.into(), request))
+            .await
+            .map_err(|_| Error::Closed)?;
+        let value = response
+            .await
+            .map_err(|_| Error::Closed)?
+            .map_err(Error::Mpv)?;
         Ok(serde_json::from_value(value)?)
     }
 
@@ -78,10 +86,8 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 pub(crate) enum Error {
     #[error("MPV JSON IPC error: {0}")]
     Mpv(String),
-    #[error(transparent)]
-    Kanal(#[from] kanal::SendError),
-    #[error(transparent)]
-    Oneshot(#[from] oneshot::RecvError),
+    #[error("MPV IPC channel closed")]
+    Closed,
     #[error(transparent)]
     Serde(#[from] serde_json::Error),
 }

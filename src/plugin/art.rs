@@ -8,29 +8,37 @@ use zruntime::{LocalRuntime, process::Command};
 pub(super) struct State {
     task: Option<zruntime::Task<()>>,
     file: Option<NamedTempFile>,
-    tx: kanal::AsyncSender<NamedTempFile>,
+    tx: async_channel::Sender<NamedTempFile>,
+    rx: async_channel::Receiver<NamedTempFile>,
 }
 
 impl State {
-    pub(super) fn new() -> (Self, kanal::AsyncReceiver<NamedTempFile>) {
-        let (tx, rx) = kanal::bounded_async(0);
+    pub(super) fn new() -> (Self, async_channel::Receiver<NamedTempFile>) {
+        let (tx, rx) = async_channel::bounded(1);
         let this = Self {
             task: None,
             file: None,
             tx,
+            rx: rx.clone(),
         };
         (this, rx)
     }
 
     /// Stops any extraction in progress, and deletes the current art file.
     pub(super) fn clear(&mut self) {
-        self.task = None;
+        self.cancel_worker();
         self.file = None;
+    }
+
+    fn cancel_worker(&mut self) {
+        self.task = None;
+        while self.rx.try_recv().is_ok() {}
     }
 
     /// Extracts the image in stream `index` of `path`, replacing any extraction
     /// in progress. The file is sent to the receiver returned by [`State::new`].
     pub(super) fn spawn_worker(&mut self, runtime: &LocalRuntime, path: PathBuf, index: u64) {
+        self.cancel_worker();
         let tx = self.tx.clone();
         self.task = Some(zruntime::spawn_local({
             let runtime = runtime.clone();
@@ -49,7 +57,7 @@ impl State {
 
 async fn worker(
     runtime: &LocalRuntime,
-    tx: kanal::AsyncSender<NamedTempFile>,
+    tx: async_channel::Sender<NamedTempFile>,
     path: PathBuf,
     index: u64,
 ) -> anyhow::Result<()> {
