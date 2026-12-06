@@ -33,45 +33,48 @@ pub(crate) async fn main_loop(
         (events, art_files).merge()
     });
     while let Some(loop_event) = events.next().await {
-        let mut state = server.imp().state().await;
+        if let LoopEvent::MpvEvents(events) = &loop_event
+            && events.iter().any(|e| matches!(e, mpv::Event::Shutdown))
+        {
+            return Ok(());
+        }
         let mut seeked = None;
-        match loop_event {
-            LoopEvent::MpvEvents(events) => {
-                use mpv::{Event, Property};
-                for event in events {
-                    match event {
-                        Event::Shutdown => return Ok(()),
-                        Event::StartFile {
-                            playlist_entry_id: value,
-                        } => {
-                            state.art_url = None;
-                            state.playlist_entry_id = Some(value);
-                            art.clear();
+        let changes = server
+            .imp()
+            .update(|state| match loop_event {
+                LoopEvent::MpvEvents(events) => {
+                    use mpv::{Event, Property};
+                    for event in events {
+                        match event {
+                            Event::StartFile { playlist_entry_id } => {
+                                state.start_file(playlist_entry_id);
+                                art.clear();
+                            }
+                            Event::EndFile => {
+                                state.end_file();
+                            }
+                            Event::PropertyChange(Property::Known(property)) => {
+                                state.change(property);
+                            }
+                            // Every observed property is a `KnownProperty`, so this
+                            // means its value didn't match the expected type.
+                            Event::PropertyChange(Property::Unknown { name, data }) => {
+                                tracing::error!(%name, %data, "Failed to parse property change");
+                            }
+                            Event::Seeked { playback_time } => {
+                                seeked = Some(playback_time);
+                            }
+                            _ => (),
                         }
-                        Event::EndFile => {
-                            state.playlist_entry_id = None;
-                        }
-                        Event::PropertyChange(Property::Known(property)) => {
-                            state.change(property);
-                        }
-                        // Every observed property is a `KnownProperty`, so this
-                        // means its value didn't match the expected type.
-                        Event::PropertyChange(Property::Unknown { name, data }) => {
-                            tracing::error!(%name, %data, "Failed to parse property change");
-                        }
-                        Event::Seeked { playback_time } => {
-                            seeked = Some(playback_time);
-                        }
-                        _ => (),
                     }
                 }
-            }
-            LoopEvent::ArtFile(file) => {
-                state.art_url = Url::from_file_path(file.path()).ok();
-                art.set_file(file);
-            }
-        }
-        if let Some(playback_time) = seeked.take()
+                LoopEvent::ArtFile(file) => {
+                    state.set_art_url(Url::from_file_path(file.path()).ok());
+                    art.set_file(file);
+                }
+            })
+            .await;
+        if let Some(playback_time) = seeked
             && let Err(e) = server
                 .emit(Signal::Seeked {
                     position: playback_time.into(),
@@ -80,7 +83,6 @@ pub(crate) async fn main_loop(
         {
             tracing::error!(error = %e, "Failed to emit seeked signal");
         }
-        let changes = server.imp().update(state).await;
         if let Some((path, index)) = changes.embedded_art {
             art.spawn_worker(runtime, path, index);
         }
