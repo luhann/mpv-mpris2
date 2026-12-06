@@ -1,10 +1,13 @@
-use super::{art, state::StateDiff};
+use super::{
+    art,
+    state::{Dirty, State, StateUpdater, replace_if_neq},
+};
 use crate::mpv;
 use mpris_server::{
     LoopStatus, Metadata, PlaybackRate, PlaybackStatus, PlayerInterface, Property, RootInterface,
     Time, TrackId, Volume, builder::MetadataBuilder,
 };
-use std::{borrow::Cow, env, fs, mem, path::PathBuf, sync::OnceLock};
+use std::{borrow::Cow, env, fs, path::PathBuf, sync::OnceLock};
 use url::Url;
 use zbus::{ObjectPath, fdo};
 use zruntime::lock::OnceCell;
@@ -380,67 +383,103 @@ pub(crate) struct Changes {
     pub(crate) embedded_art: Option<(PathBuf, u64)>,
 }
 
+#[derive(Clone, Copy)]
+struct Snapshot {
+    fullscreen: bool,
+    can_play: bool,
+    seekable: bool,
+    can_go_next: bool,
+    can_go_previous: bool,
+    playback_status: PlaybackStatus,
+    loop_status: LoopStatus,
+    speed: f64,
+    shuffle: bool,
+    volume: f64,
+}
+
+impl Snapshot {
+    fn of(state: &State) -> Self {
+        Self {
+            fullscreen: state.fullscreen,
+            can_play: state.playlist_entry_id.is_some(),
+            seekable: state.seekable,
+            can_go_next: state.playlist_has_next(),
+            can_go_previous: state.playlist_has_previous(),
+            playback_status: state.playback_status(),
+            loop_status: state.loop_status(),
+            speed: state.speed,
+            shuffle: state.shuffle,
+            volume: state.volume,
+        }
+    }
+}
+
 impl super::Player {
-    /// Replaces the state with `new`, and returns what changed.
-    pub(crate) async fn update(&self, new: super::state::State) -> Changes {
+    /// Mutates the state in place and returns what changed.
+    pub(crate) async fn update(&self, f: impl FnOnce(&mut StateUpdater<'_>)) -> Changes {
         use Property as P;
-        use StateDiff as S;
 
         let mut changes = Changes::default();
         let mut state = self.state.write().await;
-        let old = mem::replace(&mut *state, new);
+        let old = Snapshot::of(&state);
 
-        let art = art::find(&state.track_list, &state.path, &state.working_directory);
-        if art != art::find(&old.track_list, &old.path, &old.working_directory) {
-            match art {
-                Some(art::Track::Embedded(path, index)) => {
-                    changes.embedded_art = Some((path, index));
+        let mut updater = StateUpdater {
+            state: &mut state,
+            dirty: Dirty::default(),
+        };
+        f(&mut updater);
+        let mut dirty = updater.dirty;
+        let new = Snapshot::of(&state);
+
+        if dirty.art {
+            let art = art::find(&state.track_list, &state.path, &state.working_directory);
+            if art != state.art {
+                match &art {
+                    Some(art::Track::Embedded(path, index)) => {
+                        changes.embedded_art = Some((path.clone(), *index));
+                    }
+                    Some(art::Track::External(url)) => {
+                        dirty.metadata |= replace_if_neq(&mut state.art_url, Some(url.clone()));
+                    }
+                    None => (),
                 }
-                Some(art::Track::External(url)) => state.art_url = Some(url),
-                None => (),
+                state.art = art;
             }
         }
 
-        let diff = state.diff(&old);
         let properties = &mut changes.properties;
-        if diff.contains(S::Fullscreen) {
-            properties.push(P::Fullscreen(state.fullscreen));
+        if new.fullscreen != old.fullscreen {
+            properties.push(P::Fullscreen(new.fullscreen));
         }
-        if diff.contains(S::PlaylistEntryId) {
-            properties.push(P::CanPlay(state.playlist_entry_id.is_some()));
-            properties.push(P::CanPause(state.playlist_entry_id.is_some()));
+        if new.can_play != old.can_play {
+            properties.push(P::CanPlay(new.can_play));
+            properties.push(P::CanPause(new.can_play));
         }
-        if diff.contains(S::Seekable) {
-            properties.push(P::CanSeek(state.seekable));
+        if new.seekable != old.seekable {
+            properties.push(P::CanSeek(new.seekable));
         }
-        if diff.intersects(S::PlaylistCurrentPos | S::PlaylistCount) {
-            properties.push(P::CanGoNext(state.playlist_has_next()));
-            properties.push(P::CanGoPrevious(state.playlist_has_previous()));
+        if new.can_go_next != old.can_go_next {
+            properties.push(P::CanGoNext(new.can_go_next));
         }
-        if diff.intersects(S::IdleActive | S::EofReached | S::Pause) {
-            properties.push(P::PlaybackStatus(state.playback_status()));
+        if new.can_go_previous != old.can_go_previous {
+            properties.push(P::CanGoPrevious(new.can_go_previous));
         }
-        if diff.intersects(S::LoopFile | S::LoopPlaylist) {
-            properties.push(P::LoopStatus(state.loop_status()));
+        if new.playback_status != old.playback_status {
+            properties.push(P::PlaybackStatus(new.playback_status));
         }
-        if diff.contains(S::Speed) {
-            properties.push(P::Rate(state.speed));
+        if new.loop_status != old.loop_status {
+            properties.push(P::LoopStatus(new.loop_status));
         }
-        if diff.contains(S::Shuffle) {
-            properties.push(P::Shuffle(state.shuffle));
+        if new.speed != old.speed {
+            properties.push(P::Rate(new.speed));
         }
-        if diff.contains(S::Volume) {
+        if new.shuffle != old.shuffle {
+            properties.push(P::Shuffle(new.shuffle));
+        }
+        if new.volume != old.volume {
             properties.push(P::Volume(state.volume()));
         }
-        if diff.intersects(
-            S::PlaylistEntryId
-                | S::Duration
-                | S::MediaTitle
-                | S::Metadata
-                | S::ArtUrl
-                | S::Path
-                | S::WorkingDirectory,
-        ) {
+        if dirty.metadata {
             // Sent with its value: the spec requires it, and clients that cache
             // properties (e.g. `playerctl --follow`) don't refetch invalidated ones.
             properties.push(P::Metadata(state.metadata()));
