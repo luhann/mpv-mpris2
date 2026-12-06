@@ -18,8 +18,7 @@ impl RootInterface for super::Player {
     }
 
     async fn quit(&self) -> fdo::Result<()> {
-        let cmd = mpv::NamedCommand::Quit { code: None };
-        Ok(self.mpv.command(cmd).await?)
+        Ok(self.mpv.command(mpv::NamedCommand::Quit).await?)
     }
 
     async fn can_quit(&self) -> fdo::Result<bool> {
@@ -120,11 +119,10 @@ impl PlayerInterface for super::Player {
     }
 
     async fn stop(&self) -> fdo::Result<()> {
-        use mpv::SeekMode::*;
         self.pause().await?;
         let cmd = mpv::NamedCommand::Seek {
             target: 0.0.into(),
-            flags: Some(Absolute.into()),
+            flags: mpv::SeekFlags::Absolute,
         };
         Ok(self.mpv.command(cmd).await?)
     }
@@ -134,10 +132,9 @@ impl PlayerInterface for super::Player {
     }
 
     async fn seek(&self, offset: Time) -> fdo::Result<()> {
-        use mpv::{SeekMode::*, SeekPrecision::*};
         let cmd = mpv::NamedCommand::Seek {
             target: offset.into(),
-            flags: Some((Relative, Exact).into()),
+            flags: mpv::SeekFlags::RelativeExact,
         };
         Ok(self.mpv.command(cmd).await?)
     }
@@ -159,9 +156,7 @@ impl PlayerInterface for super::Player {
     async fn open_uri(&self, uri: String) -> fdo::Result<()> {
         let cmd = mpv::NamedCommand::Loadfile {
             url: uri,
-            flags: Some(mpv::LoadFlags::Replace),
-            index: None,
-            options: None,
+            flags: mpv::LoadFlags::Replace,
         };
         Ok(self.mpv.command(cmd).await?)
     }

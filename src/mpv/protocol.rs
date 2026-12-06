@@ -2,10 +2,8 @@ use compact_str::CompactString;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{IgnoredAny, MapAccess, Visitor},
-    ser,
 };
 use serde_json::Value;
-use serde_variant::to_variant_name;
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -73,89 +71,21 @@ impl Serialize for ListCommand {
 #[derive(Serialize)]
 #[serde(tag = "name", rename_all = "kebab-case")]
 pub(crate) enum NamedCommand {
-    Seek {
-        target: Seconds,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        flags: Option<SeekFlags>,
-    },
-    Loadfile {
-        url: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        flags: Option<LoadFlags>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        index: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        options: Option<BTreeMap<CompactString, CompactString>>,
-    },
+    Seek { target: Seconds, flags: SeekFlags },
+    Loadfile { url: String, flags: LoadFlags },
     PlaylistNext,
     PlaylistPrev,
     PlaylistShuffle,
     PlaylistUnshuffle,
-    Quit {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        code: Option<i64>,
-    },
-}
-
-pub(crate) struct SeekFlags(
-    pub(crate) Option<SeekMode>,
-    pub(crate) Option<SeekPrecision>,
-);
-
-impl From<(SeekMode, SeekPrecision)> for SeekFlags {
-    fn from(value: (SeekMode, SeekPrecision)) -> Self {
-        let (mode, precision) = value;
-        Self(mode.into(), precision.into())
-    }
-}
-
-impl From<SeekMode> for SeekFlags {
-    fn from(value: SeekMode) -> Self {
-        Self(value.into(), None)
-    }
-}
-
-impl From<SeekPrecision> for SeekFlags {
-    fn from(value: SeekPrecision) -> Self {
-        Self(None, value.into())
-    }
+    Quit,
 }
 
 #[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum SeekMode {
-    Relative,
+pub(crate) enum SeekFlags {
+    #[serde(rename = "absolute")]
     Absolute,
-}
-
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum SeekPrecision {
-    Exact,
-}
-
-impl Serialize for SeekFlags {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match (self.0, self.1) {
-            (Some(mode), None) => {
-                let mode = to_variant_name(&mode).map_err(ser::Error::custom)?;
-                serializer.serialize_str(mode)
-            }
-            (None, Some(precision)) => {
-                let precision = to_variant_name(&precision).map_err(ser::Error::custom)?;
-                serializer.serialize_str(precision)
-            }
-            (Some(mode), Some(precision)) => {
-                let mode = to_variant_name(&mode).map_err(ser::Error::custom)?;
-                let precision = to_variant_name(&precision).map_err(ser::Error::custom)?;
-                serializer.collect_str(&format_args!("{mode}+{precision}"))
-            }
-            (None, None) => serializer.serialize_unit(),
-        }
-    }
+    #[serde(rename = "relative+exact")]
+    RelativeExact,
 }
 
 #[derive(Serialize)]
