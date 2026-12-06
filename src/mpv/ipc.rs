@@ -1,4 +1,5 @@
 use super::protocol::{Command, Event, ListCommand, Request, Response};
+use futures_channel::oneshot;
 use futures_concurrency::stream::Merge;
 use futures_lite::{
     io::{self, BufReader},
@@ -6,7 +7,7 @@ use futures_lite::{
     stream,
 };
 use slab::Slab;
-use std::{future, task::Poll};
+use std::{future, pin::pin, task::Poll};
 use zruntime::net::unix::UnixStream;
 
 /// Where the reply to a command is sent.
@@ -19,15 +20,15 @@ const SEEKED_REQUEST_ID: i64 = i64::MIN;
 
 pub(super) struct MpvIpcWorker {
     stream: UnixStream,
-    requests: kanal::AsyncReceiver<(Command, ReplySender)>,
-    events: kanal::AsyncSender<Vec<Event>>,
+    requests: async_channel::Receiver<(Command, ReplySender)>,
+    events: async_channel::Sender<Vec<Event>>,
 }
 
 impl MpvIpcWorker {
     pub(super) fn new(
         stream: UnixStream,
-        requests: kanal::AsyncReceiver<(Command, ReplySender)>,
-        events: kanal::AsyncSender<Vec<Event>>,
+        requests: async_channel::Receiver<(Command, ReplySender)>,
+        events: async_channel::Sender<Vec<Event>>,
     ) -> Self {
         Self {
             stream,
@@ -85,12 +86,12 @@ impl MpvIpcWorker {
         }
 
         let (reader, mut writer) = self.stream.into_split();
-        let mut worker_events = {
+        let mut worker_events = pin!({
             let lines = BufReader::new(reader).split(b'\n');
             let responses = stream::unfold(Some(lines), batch_ready_responses);
-            let requests = self.requests.stream().map(WorkerEvent::Command);
+            let requests = self.requests.map(WorkerEvent::Command);
             (responses, requests).merge()
-        };
+        });
         // Commands waiting for a reply, keyed by request ID.
         let mut pending: Slab<ReplySender> = Slab::new();
 
@@ -108,21 +109,15 @@ impl MpvIpcWorker {
                                     if let Ok(playback_time) = serde_json::from_value(data) {
                                         events.push(Event::Seeked { playback_time });
                                     }
-                                } else if let Some(sender) = pending.try_remove(request_id as _)
-                                    && !sender.is_closed()
-                                    && let Err(e) = sender.send(Ok(data))
-                                {
-                                    tracing::error!(error = %e, "Failed to send command reply");
+                                } else if let Some(sender) = pending.try_remove(request_id as _) {
+                                    let _ = sender.send(Ok(data));
                                 }
                             }
                             Response::CommandResponseFailure { request_id, error } => {
                                 if request_id == SEEKED_REQUEST_ID {
                                     tracing::error!(error = %error, "Failed get playback-time after seek event");
-                                } else if let Some(sender) = pending.try_remove(request_id as _)
-                                    && !sender.is_closed()
-                                    && let Err(e) = sender.send(Err(error.into()))
-                                {
-                                    tracing::error!(error = %e, "Failed to send command reply");
+                                } else if let Some(sender) = pending.try_remove(request_id as _) {
+                                    let _ = sender.send(Err(error.into()));
                                 }
                             }
                             Response::Event(event) => {
@@ -160,7 +155,7 @@ impl MpvIpcWorker {
                     }
                 }
                 WorkerEvent::Command((command, sender)) => {
-                    if !sender.is_closed() {
+                    if !sender.is_canceled() {
                         let entry = pending.vacant_entry();
                         let request = Request {
                             command,
@@ -169,9 +164,7 @@ impl MpvIpcWorker {
                         };
                         if let Err(e) = send_request(&mut writer, &request).await {
                             tracing::error!(error = %e, "Failed to send IPC request");
-                            if let Err(e) = sender.send(Err("Failed to send IPC command".into())) {
-                                tracing::error!(error = %e, "Failed to send command reply");
-                            }
+                            let _ = sender.send(Err("Failed to send IPC command".into()));
                         } else {
                             entry.insert(sender);
                         }

@@ -2,6 +2,7 @@ use crate::mpv::{self, Mpv};
 use futures_concurrency::stream::Merge;
 use futures_lite::prelude::*;
 use mpris_server::Signal;
+use std::pin::pin;
 use tempfile::NamedTempFile;
 use url::Url;
 use zruntime::{LocalRuntime, lock::RwLock};
@@ -19,18 +20,18 @@ pub(crate) struct Player {
 pub(crate) async fn main_loop(
     runtime: &LocalRuntime,
     server: mpris_server::Server<Player>,
-    events: kanal::AsyncReceiver<Vec<mpv::Event>>,
+    events: async_channel::Receiver<Vec<mpv::Event>>,
 ) -> anyhow::Result<()> {
     enum LoopEvent {
         MpvEvents(Vec<mpv::Event>),
         ArtFile(NamedTempFile),
     }
     let (mut art, art_files) = art::State::new();
-    let mut events = {
-        let events = events.stream().map(LoopEvent::MpvEvents);
-        let art_files = art_files.stream().map(LoopEvent::ArtFile);
+    let mut events = pin!({
+        let events = events.map(LoopEvent::MpvEvents);
+        let art_files = art_files.map(LoopEvent::ArtFile);
         (events, art_files).merge()
-    };
+    });
     while let Some(loop_event) = events.next().await {
         let mut state = server.imp().state().await;
         let mut seeked = None;

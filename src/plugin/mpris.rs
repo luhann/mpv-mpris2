@@ -1,5 +1,5 @@
 use super::{art, state::StateDiff};
-use crate::{future::FutureSyncExt, mpv};
+use crate::mpv;
 use mpris_server::{
     LoopStatus, Metadata, PlaybackRate, PlaybackStatus, PlayerInterface, Property, RootInterface,
     Time, TrackId, Volume, builder::MetadataBuilder,
@@ -16,7 +16,7 @@ impl RootInterface for super::Player {
 
     async fn quit(&self) -> fdo::Result<()> {
         let cmd = mpv::NamedCommand::Quit { code: None };
-        Ok(self.mpv.command(cmd).sync().await?)
+        Ok(self.mpv.command(cmd).await?)
     }
 
     async fn can_quit(&self) -> fdo::Result<bool> {
@@ -28,7 +28,7 @@ impl RootInterface for super::Player {
     }
 
     async fn set_fullscreen(&self, value: bool) -> zbus::Result<()> {
-        Ok(self.mpv.set_property("fullscreen", value).sync().await?)
+        Ok(self.mpv.set_property("fullscreen", value).await?)
     }
 
     async fn can_set_fullscreen(&self) -> fdo::Result<bool> {
@@ -56,8 +56,7 @@ impl RootInterface for super::Player {
         let schemes = SUPPORTED_URI_SCHEMES
             .get_or_try_init(|| async {
                 // A list, not a comma-separated string. Some entries repeat.
-                let mut schemes: Vec<String> =
-                    self.mpv.get_property("protocol-list").sync().await?;
+                let mut schemes: Vec<String> = self.mpv.get_property("protocol-list").await?;
                 schemes.sort_unstable();
                 schemes.dedup();
                 Ok::<_, mpv::Error>(schemes)
@@ -100,21 +99,21 @@ fn mpv_desktop_mime_types() -> Vec<String> {
 impl PlayerInterface for super::Player {
     async fn next(&self) -> fdo::Result<()> {
         let cmd = mpv::NamedCommand::PlaylistNext;
-        Ok(self.mpv.command(cmd).sync().await?)
+        Ok(self.mpv.command(cmd).await?)
     }
 
     async fn previous(&self) -> fdo::Result<()> {
         let cmd = mpv::NamedCommand::PlaylistPrev;
-        Ok(self.mpv.command(cmd).sync().await?)
+        Ok(self.mpv.command(cmd).await?)
     }
 
     async fn pause(&self) -> fdo::Result<()> {
-        Ok(self.mpv.set_property("pause", true).sync().await?)
+        Ok(self.mpv.set_property("pause", true).await?)
     }
 
     async fn play_pause(&self) -> fdo::Result<()> {
         let cmd = mpv::ListCommand::Cycle("pause");
-        Ok(self.mpv.command(cmd).sync().await?)
+        Ok(self.mpv.command(cmd).await?)
     }
 
     async fn stop(&self) -> fdo::Result<()> {
@@ -124,11 +123,11 @@ impl PlayerInterface for super::Player {
             target: 0.0.into(),
             flags: Some(Absolute.into()),
         };
-        Ok(self.mpv.command(cmd).sync().await?)
+        Ok(self.mpv.command(cmd).await?)
     }
 
     async fn play(&self) -> fdo::Result<()> {
-        Ok(self.mpv.set_property("pause", false).sync().await?)
+        Ok(self.mpv.set_property("pause", false).await?)
     }
 
     async fn seek(&self, offset: Time) -> fdo::Result<()> {
@@ -137,7 +136,7 @@ impl PlayerInterface for super::Player {
             target: offset.into(),
             flags: Some((Relative, Exact).into()),
         };
-        Ok(self.mpv.command(cmd).sync().await?)
+        Ok(self.mpv.command(cmd).await?)
     }
 
     async fn set_position(&self, track_id: TrackId, position: Time) -> fdo::Result<()> {
@@ -148,7 +147,7 @@ impl PlayerInterface for super::Player {
             .map_err(|e| fdo::Error::InvalidArgs(format!("Invalid track ID: {e}")))?;
         if id.is_some() && id == self.state.read().await.playlist_entry_id {
             let value: mpv::Seconds = position.into();
-            self.mpv.set_property("playback-time", value).sync().await?;
+            self.mpv.set_property("playback-time", value).await?;
             return Ok(());
         }
         Err(fdo::Error::InvalidArgs("Invalid track ID".into()))
@@ -161,7 +160,7 @@ impl PlayerInterface for super::Player {
             index: None,
             options: None,
         };
-        Ok(self.mpv.command(cmd).sync().await?)
+        Ok(self.mpv.command(cmd).await?)
     }
 
     async fn playback_status(&self) -> fdo::Result<PlaybackStatus> {
@@ -181,7 +180,6 @@ impl PlayerInterface for super::Player {
                     _ => "no",
                 },
             )
-            .sync()
             .await?;
         self.mpv
             .set_property(
@@ -191,7 +189,6 @@ impl PlayerInterface for super::Player {
                     _ => "no",
                 },
             )
-            .sync()
             .await?;
         Ok(())
     }
@@ -203,9 +200,9 @@ impl PlayerInterface for super::Player {
     async fn set_rate(&self, rate: PlaybackRate) -> zbus::Result<()> {
         // The spec says a rate of 0.0 should act like Pause.
         if rate == 0.0 {
-            return Ok(self.mpv.set_property("pause", true).sync().await?);
+            return Ok(self.mpv.set_property("pause", true).await?);
         }
-        Ok(self.mpv.set_property("speed", rate).sync().await?)
+        Ok(self.mpv.set_property("speed", rate).await?)
     }
 
     async fn shuffle(&self) -> fdo::Result<bool> {
@@ -224,8 +221,8 @@ impl PlayerInterface for super::Player {
         } else {
             mpv::NamedCommand::PlaylistUnshuffle
         };
-        self.mpv.command(cmd).sync().await?;
-        Ok(self.mpv.set_property("shuffle", shuffle).sync().await?)
+        self.mpv.command(cmd).await?;
+        Ok(self.mpv.set_property("shuffle", shuffle).await?)
     }
 
     async fn metadata(&self) -> fdo::Result<Metadata> {
@@ -239,12 +236,11 @@ impl PlayerInterface for super::Player {
     async fn set_volume(&self, volume: Volume) -> zbus::Result<()> {
         // The spec says negative values should set the volume to 0.
         let volume = volume.max(0.0) * 100.0;
-        Ok(self.mpv.set_property("volume", volume).sync().await?)
+        Ok(self.mpv.set_property("volume", volume).await?)
     }
 
     async fn position(&self) -> fdo::Result<Time> {
-        let position = self.mpv.get_property::<mpv::Seconds>("playback-time");
-        match position.sync().await {
+        match self.mpv.get_property::<mpv::Seconds>("playback-time").await {
             Ok(position) => Ok(position.into()),
             // Nothing is loaded.
             Err(e) if e.is_property_unavailable() => Ok(Time::ZERO),

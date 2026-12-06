@@ -4,7 +4,6 @@ use mpris_server::Server;
 use tracing_subscriber::{filter::Targets, prelude::*};
 use zruntime::{LocalRuntime, net::unix::UnixStream};
 
-mod future;
 mod mpv;
 mod plugin;
 
