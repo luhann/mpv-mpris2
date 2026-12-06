@@ -1,6 +1,5 @@
 use compact_str::CompactString;
-use derive_deftly::{Deftly, derive_deftly_adhoc};
-use serde::{Deserialize, Serialize, Serializer, de::IgnoredAny, ser, ser::SerializeSeq};
+use serde::{Deserialize, Serialize, Serializer, de::IgnoredAny, ser};
 use serde_constant::ConstBool;
 use serde_json::Value;
 use serde_variant::to_variant_name;
@@ -36,8 +35,6 @@ impl From<NamedCommand> for Command {
 }
 
 /// A command sent as a JSON array: its snake_case name, then its fields.
-#[derive(Deftly)]
-#[derive_deftly_adhoc]
 pub(crate) enum ListCommand {
     GetProperty(&'static str),
     SetProperty(&'static str, Value),
@@ -45,22 +42,13 @@ pub(crate) enum ListCommand {
     Cycle(&'static str),
 }
 
-derive_deftly_adhoc! {
-    ListCommand:
-
-    impl Serialize for ListCommand {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: Serializer,
-        {
-            let mut seq = serializer.serialize_seq(None)?;
-            match self {
-                $($vpat => {
-                    seq.serialize_element(stringify!(${snake_case $vname}))?;
-                    $( seq.serialize_element($fpatname)?; )
-                })
-            }
-            seq.end()
+impl Serialize for ListCommand {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::GetProperty(name) => ("get_property", name).serialize(serializer),
+            Self::SetProperty(name, value) => ("set_property", name, value).serialize(serializer),
+            Self::ObserveProperty(id, name) => ("observe_property", id, name).serialize(serializer),
+            Self::Cycle(name) => ("cycle", name).serialize(serializer),
         }
     }
 }
