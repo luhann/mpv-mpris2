@@ -1,6 +1,6 @@
 use crate::mpv::{self, Mpv};
 use futures_concurrency::future::TryJoin;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::path::PathBuf;
 use strum::IntoEnumIterator;
 use url::Url;
 use zruntime::lock::RwLock;
@@ -22,7 +22,7 @@ pub(crate) struct State {
     pub(crate) volume: f64,
     pub(crate) duration: mpv::Seconds,
     pub(crate) media_title: String,
-    pub(crate) metadata: BTreeMap<mpv::MetadataKey, String>,
+    pub(crate) metadata: mpv::Tags,
     pub(crate) path: Option<mpv::Path>,
     pub(crate) working_directory: Option<PathBuf>,
     pub(crate) art_url: Option<Url>,

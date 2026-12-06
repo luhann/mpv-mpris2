@@ -1,10 +1,18 @@
 use compact_str::CompactString;
-use serde::{Deserialize, Serialize, Serializer, de::IgnoredAny, ser};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{IgnoredAny, MapAccess, Visitor},
+    ser,
+};
 use serde_constant::ConstBool;
 use serde_json::Value;
 use serde_variant::to_variant_name;
-use serde_with::DeserializeFromStr;
-use std::{collections::BTreeMap, fmt::Debug, path::PathBuf};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fmt::{self, Debug},
+    path::PathBuf,
+};
 use strum::{EnumDiscriminants, EnumIter, EnumString, IntoStaticStr};
 use url::Url;
 
@@ -233,7 +241,7 @@ make_known_property! {
     Volume(f64),
     Duration(Seconds),
     MediaTitle(String),
-    Metadata(BTreeMap<MetadataKey, String>),
+    Metadata(Tags),
     TrackList(Vec<Track>),
     Path(Path),
     WorkingDirectory(PathBuf),
@@ -267,7 +275,7 @@ pub(crate) enum LoopVariant {
     Force,
 }
 
-#[derive(Clone, Debug, DeserializeFromStr, EnumString, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, EnumString, Eq, Ord, PartialEq, PartialOrd)]
 #[strum(serialize_all = "snake_case", ascii_case_insensitive)]
 pub(crate) enum MetadataKey {
     Album,
@@ -280,9 +288,54 @@ pub(crate) enum MetadataKey {
     Disc,
     Genre,
     Lyricist,
+    #[strum(disabled)]
+    Lyrics,
     Track,
-    #[strum(default)]
-    Other(CompactString),
+}
+
+impl MetadataKey {
+    fn from_tag(tag: &str) -> Option<Self> {
+        if tag
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("lyrics"))
+        {
+            Some(Self::Lyrics)
+        } else {
+            tag.parse().ok()
+        }
+    }
+}
+
+/// Metadata entries used by MPRIS; unrecognised tags are skipped on parse.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct Tags(pub(crate) BTreeMap<MetadataKey, String>);
+
+impl<'de> Deserialize<'de> for Tags {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TagsVisitor;
+
+        impl<'de> Visitor<'de> for TagsVisitor {
+            type Value = Tags;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a metadata map")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut tags = BTreeMap::new();
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if let Some(key) = MetadataKey::from_tag(&key) {
+                        tags.insert(key, map.next_value()?);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(Tags(tags))
+            }
+        }
+
+        deserializer.deserialize_map(TagsVisitor)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -387,5 +440,20 @@ mod tests {
         let line = r#"{"event":"end-file","reason":"eof","playlist_entry_id":1}"#;
         let response: Response = serde_json::from_str(line).unwrap();
         assert!(matches!(response, Response::Event(Event::EndFile)));
+    }
+
+    #[test]
+    fn metadata_keeps_known_tags_and_skips_unknown() {
+        let tags: Tags = serde_json::from_value(serde_json::json!({
+            "ARTIST": "Some Artist",
+            "TBPM": "128",
+            "LYRICS-ENG": "la la la",
+            "REPLAYGAIN_TRACK_GAIN": "-6.4 dB",
+        }))
+        .unwrap();
+        assert_eq!(tags.0.len(), 3);
+        assert_eq!(tags.0[&MetadataKey::Artist], "Some Artist");
+        assert_eq!(tags.0[&MetadataKey::Bpm], "128");
+        assert_eq!(tags.0[&MetadataKey::Lyrics], "la la la");
     }
 }
