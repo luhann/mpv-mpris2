@@ -346,7 +346,7 @@ impl super::state::State {
             .build();
         metadata.set_art_url(self.art_url.clone());
         metadata.set_url(url);
-        for (k, v) in &self.metadata {
+        for (k, v) in &self.metadata.0 {
             use crate::mpv::MetadataKey::*;
             let integer = |s: &str| s.split_once('/').map(|(s, _)| s).unwrap_or(s).parse().ok();
             match (k, v) {
@@ -359,11 +359,8 @@ impl super::state::State {
                 (Disc, v) => metadata.set_disc_number(integer(v)),
                 (Genre, v) => metadata.set_genre([v].into()),
                 (Lyricist, v) => metadata.set_lyricist([v].into()),
+                (Lyrics, v) => metadata.set_lyrics(v.into()),
                 (Track, v) => metadata.set_track_number(integer(v)),
-                (Other(k), v) if k.to_ascii_lowercase().starts_with("lyrics") => {
-                    metadata.set_lyrics(v.into());
-                }
-                _ => (),
             }
         }
         metadata
