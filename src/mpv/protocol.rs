@@ -4,7 +4,6 @@ use serde::{
     de::{IgnoredAny, MapAccess, Visitor},
     ser,
 };
-use serde_constant::ConstBool;
 use serde_json::Value;
 use serde_variant::to_variant_name;
 use std::{
@@ -18,9 +17,19 @@ use url::Url;
 
 #[derive(Serialize)]
 pub(super) struct Request {
-    pub(super) command: Command,
-    pub(super) request_id: i64,
-    pub(super) r#async: ConstBool<true>,
+    command: Command,
+    request_id: i64,
+    r#async: bool,
+}
+
+impl Request {
+    pub(super) fn new(request_id: i64, command: impl Into<Command>) -> Self {
+        Self {
+            command: command.into(),
+            request_id,
+            r#async: true,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -338,39 +347,17 @@ impl<'de> Deserialize<'de> for Tags {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
-#[allow(dead_code, reason = "the `ConstBool` fields only select the variant")]
-pub(crate) enum Track {
-    #[serde(rename_all = "kebab-case")]
-    EmbeddedAlbumArt {
-        image: ConstBool<true>,
-        albumart: ConstBool<true>,
-        external: ConstBool<false>,
-        ff_index: u64,
-    },
-    #[serde(rename_all = "kebab-case")]
-    EmbeddedImage {
-        image: ConstBool<true>,
-        albumart: ConstBool<false>,
-        external: ConstBool<false>,
-        ff_index: u64,
-    },
-    #[serde(rename_all = "kebab-case")]
-    ExternalAlbumArt {
-        image: ConstBool<true>,
-        albumart: ConstBool<true>,
-        external: ConstBool<true>,
-        external_filename: PathBuf,
-    },
-    #[serde(rename_all = "kebab-case")]
-    ExternalImage {
-        image: ConstBool<true>,
-        albumart: ConstBool<false>,
-        external: ConstBool<true>,
-        external_filename: PathBuf,
-    },
-    None(IgnoredAny),
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) struct Track {
+    #[serde(default)]
+    pub(crate) image: bool,
+    #[serde(default)]
+    pub(crate) albumart: bool,
+    #[serde(default)]
+    pub(crate) external: bool,
+    pub(crate) ff_index: Option<u64>,
+    pub(crate) external_filename: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
