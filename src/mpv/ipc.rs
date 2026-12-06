@@ -125,12 +125,10 @@ impl MpvIpcWorker {
                                     Event::Seek => seeking = true,
                                     Event::PlaybackRestart if seeking => {
                                         seeking = false;
-                                        let request = Request {
-                                            command: ListCommand::GetProperty("playback-time")
-                                                .into(),
-                                            request_id: SEEKED_REQUEST_ID,
-                                            r#async: Default::default(),
-                                        };
+                                        let request = Request::new(
+                                            SEEKED_REQUEST_ID,
+                                            ListCommand::GetProperty("playback-time"),
+                                        );
                                         if let Err(e) = send_request(&mut writer, &request).await {
                                             tracing::error!(error = %e, "Failed to send IPC request");
                                         }
@@ -157,11 +155,7 @@ impl MpvIpcWorker {
                 WorkerEvent::Command((command, sender)) => {
                     if !sender.is_canceled() {
                         let entry = pending.vacant_entry();
-                        let request = Request {
-                            command,
-                            request_id: entry.key() as _,
-                            r#async: Default::default(),
-                        };
+                        let request = Request::new(entry.key() as _, command);
                         if let Err(e) = send_request(&mut writer, &request).await {
                             tracing::error!(error = %e, "Failed to send IPC request");
                             let _ = sender.send(Err("Failed to send IPC command".into()));

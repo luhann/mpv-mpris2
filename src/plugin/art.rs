@@ -109,28 +109,25 @@ pub(super) fn find(
     let mut art_index = None;
     let mut art_filename = None;
     for track in track_list {
-        match track {
-            mpv::Track::ExternalAlbumArt {
-                external_filename, ..
-            } => {
-                art_filename = Some(external_filename);
-            }
-            mpv::Track::ExternalImage {
-                external_filename, ..
-            } => {
-                art_filename.get_or_insert(external_filename);
-            }
-            &mpv::Track::EmbeddedAlbumArt { ff_index, .. } => {
-                art_index = Some(ff_index);
-            }
-            &mpv::Track::EmbeddedImage { ff_index, .. } => {
-                if track_list.len() == 1 {
-                    art_filename = path;
+        if !track.image {
+            continue;
+        }
+        if track.external {
+            if let Some(external_filename) = &track.external_filename {
+                if track.albumart {
+                    art_filename = Some(external_filename);
                 } else {
-                    art_index.get_or_insert(ff_index);
+                    art_filename.get_or_insert(external_filename);
                 }
             }
-            mpv::Track::None(_) => (),
+        } else if let Some(ff_index) = track.ff_index {
+            if track.albumart {
+                art_index = Some(ff_index);
+            } else if track_list.len() == 1 {
+                art_filename = path;
+            } else {
+                art_index.get_or_insert(ff_index);
+            }
         }
     }
     if let Some(file) = art_filename {
